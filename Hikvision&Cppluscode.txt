@@ -1,0 +1,302 @@
+using HikvisionAndCpplus.Adapters;
+using NetSDKCS;
+using System;
+using System.Runtime.InteropServices;
+
+public class CpplusAdapter : IDvrAdapter
+{
+    private IntPtr m_LoginID = IntPtr.Zero;
+    private NET_DEVICEINFO_Ex m_DeviceInfo;
+    private IntPtr m_RealPlayID = IntPtr.Zero;
+
+    public bool Initialize(out string error)
+    {
+        error = null;
+        try
+        {
+            NETClient.Init(null, IntPtr.Zero, null);
+            var logInfo = new NET_LOG_SET_PRINT_INFO
+            {
+                dwSize = (uint)Marshal.SizeOf(typeof(NET_LOG_SET_PRINT_INFO))
+            };
+            NETClient.LogOpen(logInfo);
+            return true;
+        }
+        catch (Exception ex)
+        {
+            error = $"CPPLUS SDK init failed: {ex.Message}";
+            return false;
+        }
+    }
+
+    public bool Login(string ip, ushort port, string user, string pwd, out string error)
+    {
+        error = null;
+        m_DeviceInfo = new NET_DEVICEINFO_Ex();
+        m_LoginID = NETClient.LoginWithHighLevelSecurity(
+            ip, port, user, pwd,
+            EM_LOGIN_SPAC_CAP_TYPE.TCP, IntPtr.Zero, ref m_DeviceInfo);
+
+        if (m_LoginID == IntPtr.Zero)
+        {
+            error = $"CPPLUS login failed: {NETClient.GetLastError()}";
+            return false;
+        }
+        return true;
+    }
+
+    public bool StartRealPlay(int channelIndex, IntPtr hwnd, out string error)
+    {
+        error = null;
+        if (m_LoginID == IntPtr.Zero)
+        {
+            error = "Not logged in";
+            return false;
+        }
+
+        var type = EM_RealPlayType.EM_A_RType_Realplay;
+        m_RealPlayID = NETClient.RealPlay(m_LoginID, channelIndex, hwnd, type);
+        if (m_RealPlayID == IntPtr.Zero)
+        {
+            error = $"CPPLUS realplay failed: {NETClient.GetLastError()}";
+            return false;
+        }
+        return true;
+    }
+
+    public void StopRealPlay()
+    {
+        if (m_RealPlayID != IntPtr.Zero)
+        {
+            NETClient.StopRealPlay(m_RealPlayID);
+            m_RealPlayID = IntPtr.Zero;
+        }
+    }
+
+    public void Logout()
+    {
+        if (m_LoginID != IntPtr.Zero)
+        {
+            NETClient.Logout(m_LoginID);
+            m_LoginID = IntPtr.Zero;
+        }
+        NETClient.Cleanup();
+    }
+}
+
+
+
+
+
+
+
+using HikvisionAndCpplus.Adapters;
+using System;
+using System.Runtime.Remoting.Channels;
+using static HikvisionAndCpplus.CHCNetSDK;
+using static HikvisionAndCpplus.PlayCtrl;
+
+public class HikvisionAdapter : IDvrAdapter
+{
+    private int m_lUserID = -1;
+    private int m_lRealHandle = -1;
+    private NET_DVR_DEVICEINFO_V30 DeviceInfo;
+
+    public bool Initialize(out string error)
+    {
+        error = null;
+        if (!NET_DVR_Init())
+        {
+            error = "Hikvision SDK init failed";
+            return false;
+        }
+        NET_DVR_SetLogToFile(3, "C:\\SdkLog\\", true);
+        return true;
+    }
+
+    public bool Login(string ip, ushort port, string user, string pwd, out string error)
+    {
+        error = null;
+        m_lUserID = NET_DVR_Login_V30(ip, (short)port, user, pwd, ref DeviceInfo);
+        if (m_lUserID < 0)
+        {
+            error = $"Hikvision login failed: {NET_DVR_GetLastError()}";
+            return false;
+        }
+        return true;
+    }
+
+    public bool StartRealPlay(int channelIndex, IntPtr hwnd, out string error)
+    {
+        error = null;
+
+        int lChannel = channelIndex + 1;
+
+        var previewInfo = new NET_DVR_PREVIEWINFO
+        {
+            hPlayWnd = hwnd,
+            lChannel = lChannel,
+            dwStreamType = 0, // main stream
+            dwLinkMode = 0,   // TCP
+            bBlocked = true,
+            dwDisplayBufNum = 15
+        };
+
+        m_lRealHandle = NET_DVR_RealPlay_V40(m_lUserID, ref previewInfo, null, IntPtr.Zero);
+        if (m_lRealHandle < 0)
+        {
+            error = $"Hikvision realplay failed: {NET_DVR_GetLastError()}";
+            return false;
+        }
+        return true;
+    }
+
+
+    public void StopRealPlay()
+    {
+        if (m_lRealHandle >= 0)
+        {
+            NET_DVR_StopRealPlay(m_lRealHandle);
+            m_lRealHandle = -1;
+        }
+    }
+
+    public void Logout()
+    {
+        if (m_lUserID >= 0)
+        {
+            NET_DVR_Logout(m_lUserID);
+            m_lUserID = -1;
+        }
+        NET_DVR_Cleanup();
+    }
+}
+
+
+
+
+
+
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Text;
+using System.Threading.Tasks;
+
+namespace HikvisionAndCpplus.Adapters
+{
+    public interface IDvrAdapter
+    {
+        bool Initialize(out string error);
+        bool Login(string ip, ushort port, string user, string pwd, out string error);
+        bool StartRealPlay(int channelIndex, IntPtr hwnd, out string error);
+        void StopRealPlay();
+        void Logout();
+    }
+
+
+}
+
+
+
+
+
+
+
+
+
+
+using HikvisionAndCpplus.Adapters;
+using System;
+using System.Windows;
+using System.Windows.Controls;
+
+namespace HikvisionAndCpplus
+{
+    public partial class MainWindow : Window
+    {
+        private IDvrAdapter _adapter;
+        private bool _isPlaying = false; // track play/stop state
+
+        private IDvrAdapter ResolveAdapter()
+        {
+            var selected = (SDK_comboBox.SelectedItem as ComboBoxItem)?.Content?.ToString();
+            if (selected == "HIKVISION") return new HikvisionAdapter();
+            if (selected == "CPPLUS") return new CpplusAdapter();
+            return null;
+        }
+
+        private void play_button_Click(object sender, RoutedEventArgs e)
+        {
+            if (!_isPlaying)
+            {
+                // --- START PREVIEW ---
+                _adapter?.StopRealPlay();
+                _adapter?.Logout();
+
+                _adapter = ResolveAdapter();
+                if (_adapter == null)
+                {
+                    MessageBox.Show("Please select a valid SDK.");
+                    return;
+                }
+
+                if (!_adapter.Initialize(out var initErr))
+                {
+                    MessageBox.Show(initErr);
+                    return;
+                }
+
+                if (!ushort.TryParse(port_textBox.Text.Trim(), out var port))
+                {
+                    MessageBox.Show("Invalid port.");
+                    return;
+                }
+
+                var ip = ip_textBox.Text.Trim();
+                var user = name_textBox.Text.Trim();
+                var pwd = pwd_textBox.Text.Trim();
+
+                if (!_adapter.Login(ip, port, user, pwd, out var loginErr))
+                {
+                    MessageBox.Show(loginErr);
+                    return;
+                }
+
+                int channelIndex = channel_comboBox.SelectedIndex; // CPPLUS 0-based, Hikvision adjust if needed
+                var hwnd = realplay_pictureBox.Handle;
+
+                if (!_adapter.StartRealPlay(channelIndex, hwnd, out var playErr))
+                {
+                    MessageBox.Show(playErr);
+                    return;
+                }
+
+                _isPlaying = true;
+                play_button.Content = "Stop"; // change button text
+                MessageBox.Show("Preview started.");
+            }
+            else
+            {
+                // --- STOP PREVIEW ---
+                _adapter?.StopRealPlay();
+                _adapter?.Logout();
+
+                // ✅ Refresh the panel so it clears
+                realplay_pictureBox.Refresh();
+
+                _isPlaying = false;
+                play_button.Content = "Play"; // change button text back
+                MessageBox.Show("Preview stopped.");
+            }
+        }
+
+        protected override void OnClosed(EventArgs e)
+        {
+            base.OnClosed(e);
+            _adapter?.StopRealPlay();
+            _adapter?.Logout();
+            realplay_pictureBox.Refresh(); // also clear when window closes
+        }
+    }
+}
